@@ -3,6 +3,8 @@
 // page content and service availability can change between audits. This server never fetches the audited site itself: Signal
 // owns the fetch, including its SSRF guard against private and reserved hosts.
 
+import { z } from "zod";
+
 export type CheckResult = {
   id: string;
   label: string;
@@ -29,6 +31,28 @@ export type AuditReport = {
   topFixes: string[];
 };
 
+const auditReportSchema: z.ZodType<AuditReport> = z.object({
+  url: z.string(),
+  finalUrl: z.string(),
+  fetchedAt: z.string(),
+  grade: z.string(),
+  score: z.number(),
+  lanes: z.array(z.object({
+    id: z.string(),
+    title: z.string(),
+    weight: z.number(),
+    score: z.number(),
+    checks: z.array(z.object({
+      id: z.string(),
+      label: z.string(),
+      passed: z.boolean(),
+      detail: z.string(),
+      fix: z.string().optional(),
+    })),
+  })),
+  topFixes: z.array(z.string()),
+});
+
 export const DEFAULT_SIGNAL_API_URL = "https://signal.suedeai.ai/api/audit";
 const TIMEOUT_MS = 25_000;
 
@@ -53,10 +77,15 @@ export function createSignalClient(
       throw new AuditError("The Suede Signal audit service did not respond. Try again in a moment.");
     }
 
-    const body = (await res.json().catch(() => null)) as (AuditReport & { error?: string }) | null;
-    if (!res.ok || !body || typeof body.grade !== "string") {
-      throw new AuditError(body?.error ?? `The audit failed with status ${res.status}.`);
+    const body: unknown = await res.json().catch(() => null);
+    if (!res.ok) {
+      const error = z.object({ error: z.string().min(1) }).safeParse(body);
+      throw new AuditError(error.success ? error.data.error : `The audit failed with status ${res.status}.`);
     }
-    return body;
+    const report = auditReportSchema.safeParse(body);
+    if (!report.success) {
+      throw new AuditError("The audit service returned an invalid report. Try again in a moment.");
+    }
+    return report.data;
   };
 }

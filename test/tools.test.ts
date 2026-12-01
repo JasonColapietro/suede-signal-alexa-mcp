@@ -104,3 +104,35 @@ test("signal client posts the url and surfaces API errors", async () => {
   });
   await assert.rejects(down("example.com"), /did not respond/);
 });
+
+test("signal client rejects incomplete or malformed successful reports", async () => {
+  const invalidReports = [
+    { grade: "A" },
+    { ...weakReport, score: "17" },
+    { ...weakReport, lanes: null },
+    { ...weakReport, lanes: [{ ...weakReport.lanes[0], checks: null }] },
+    { ...weakReport, topFixes: [42] },
+  ];
+  for (const report of invalidReports) {
+    const audit = createSignalClient("https://signal.test/api/audit", async () =>
+      Response.json(report),
+    );
+    await assert.rejects(audit("example.com"), {
+      name: "Error",
+      message: "The audit service returned an invalid report. Try again in a moment.",
+    });
+  }
+});
+
+test("malformed upstream errors stay speakable through MCP", async () => {
+  const audit = createSignalClient("https://signal.test/api/audit", async () =>
+    Response.json({ error: { detail: "internal diagnostic" } }, { status: 502 }),
+  );
+  const client = await connect(audit);
+  const result = await client.callTool({ name: "check_ai_visibility", arguments: { url: "example.com" } });
+  assert.equal(result.isError, true);
+  assert.equal(result.structuredContent, undefined);
+  const [first] = result.content as Array<{ text: string }>;
+  assert.equal(first.text, "The audit failed with status 502.");
+  await client.close();
+});
